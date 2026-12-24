@@ -1366,7 +1366,7 @@
       leads = [lead, ...leads.filter(item => item.id !== id)];
       saveLeads();
       resetForm();
-      showToast(DASHBOARD_READY_STAGES.includes(lead.etapa) ? "Consulta guardada. Ya podés pasarla al Dashboard." : "Consulta guardada");
+      if (!autoSendConfirmedLead(lead)) showToast("Consulta guardada");
     }
 
     function resetForm() {
@@ -1581,7 +1581,7 @@
       lead.proximaAccion = suggestNextAction(lead.etapa);
       lead.updatedAt = new Date().toISOString();
       saveLeads();
-      showToast(DASHBOARD_READY_STAGES.includes(lead.etapa) ? `Etapa actualizada: ${lead.etapa}. Ya podés pasar al Dashboard.` : `Etapa actualizada: ${lead.etapa}`);
+      if (!autoSendConfirmedLead(lead)) showToast(`Etapa actualizada: ${lead.etapa}`);
     }
 
     function updateLeadField(id, field, value) {
@@ -1591,7 +1591,7 @@
       if (field === "etapa") lead.proximaAccion = suggestNextAction(lead.etapa);
       lead.updatedAt = new Date().toISOString();
       saveLeads();
-      if (field === "etapa" && DASHBOARD_READY_STAGES.includes(lead.etapa)) showToast("Estado confirmado. Usá Pasar al Dashboard para enviarlo a operación.");
+      if (field === "etapa" || !lead.dashboardRecordId) autoSendConfirmedLead(lead);
     }
 
     function filteredLeads() {
@@ -2057,7 +2057,7 @@
       if (guide.action === "mark-signed") {
         if (!confirm("¿Confirmás que este evento está señado?")) return;
         updateLeadStage(lead, "Señado", "Pasar al Dashboard");
-        showToast("Evento marcado como Señado. Ya podés pasarlo al Dashboard.");
+        autoSendConfirmedLead(lead);
         return;
       }
       if (guide.action === "dashboard") {
@@ -2164,6 +2164,18 @@
       `;
     }
 
+    function autoSendConfirmedLead(lead) {
+      if (!DASHBOARD_READY_STAGES.includes(lead.etapa)) return false;
+      const missing = dashboardMissingFields(lead);
+      if (missing.length) {
+        showToast(`Etapa guardada. Para enviar a Dashboard y Proceso, completá: ${missing.join(", ")}.`);
+        return true;
+      }
+      showToast("Enviando a Dashboard y Proceso...");
+      sendLeadToDashboard(lead.id, { automatic: true });
+      return true;
+    }
+
     async function sendLeadToDashboard(id, options = {}) {
       const lead = leads.find(item => item.id === id);
       if (!lead) return;
@@ -2177,7 +2189,7 @@
         return;
       }
       const wasLinked = Boolean(lead.dashboardRecordId);
-      if (!options.silent) {
+      if (!options.silent && !options.automatic) {
         const action = wasLinked ? "actualizar este evento en el Dashboard operativo" : "pasar este evento al Dashboard operativo";
         const detail = wasLinked
           ? "No se duplicará: se actualizará el registro ya vinculado."
