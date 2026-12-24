@@ -21,6 +21,67 @@
   const pendingLists = new Map();
 
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${config.projectId}/databases/(default)/documents`;
+  const allowedEmails = new Set(["nahueldenardo.ic@gmail.com", "happydecoar@gmail.com"]);
+  const sdk = "https://www.gstatic.com/firebasejs/10.14.1";
+  let authReady;
+
+  function loadAuth() {
+    authReady ||= Promise.all([import(`${sdk}/firebase-app.js`), import(`${sdk}/firebase-auth.js`)])
+      .then(async ([appModule, authModule]) => {
+        const app = appModule.initializeApp({ ...config, authDomain: `${config.projectId}.firebaseapp.com` });
+        const auth = authModule.getAuth(app);
+        await auth.authStateReady();
+        return { auth, authModule };
+      });
+    return authReady;
+  }
+
+  function authorized(user) {
+    return user?.emailVerified && allowedEmails.has(user.email);
+  }
+
+  async function firebaseFetch(url, options = {}) {
+    const { auth } = await loadAuth();
+    if (!authorized(auth.currentUser)) throw new Error("Ingresá con Google para sincronizar con Firebase.");
+    const token = await auth.currentUser.getIdToken();
+    const headers = new Headers(options.headers);
+    headers.set("Authorization", `Bearer ${token}`);
+    return fetch(url, { ...options, headers });
+  }
+
+  function addCloudSignIn() {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Conectar Firebase con Google";
+    button.style.cssText = "position:fixed;bottom:12px;right:12px;z-index:9999;padding:10px 14px;border:1px solid #208b86;border-radius:8px;background:white;color:#174944";
+    button.hidden = true;
+    document.body.append(button);
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        const { auth, authModule } = await loadAuth();
+        const provider = new authModule.GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: "select_account" });
+        const result = await authModule.signInWithPopup(auth, provider);
+        if (!authorized(result.user)) {
+          await authModule.signOut(auth);
+          throw new Error("Elegí una cuenta autorizada de Happy Deco.");
+        }
+        location.reload();
+      } catch (error) {
+        alert(error.message);
+        button.disabled = false;
+      }
+    };
+    loadAuth().then(({ auth }) => { button.hidden = Boolean(authorized(auth.currentUser)); })
+      .catch(error => console.error("Firebase Auth", error));
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", addCloudSignIn, { once: true });
+  } else {
+    addCloudSignIn();
+  }
 
   function withKey(url) {
     const separator = url.includes("?") ? "&" : "?";
@@ -178,7 +239,7 @@
         updatedAt: { timestampValue: updatedAt }
       }
     };
-    await parseResponse(await fetch(withKey(documentUrl(table, row.id)), {
+    await parseResponse(await firebaseFetch(withKey(documentUrl(table, row.id)), {
       method: "PATCH",
       cache: "no-store",
       headers: { "Content-Type": "application/json" },
@@ -200,7 +261,7 @@
       for (let index = 0; index < deletes.length; index += 1) {
         const item = deletes[index];
         try {
-          const response = await fetch(withKey(documentUrl(item.table, item.id)), { method: "DELETE", cache: "no-store" });
+          const response = await firebaseFetch(withKey(documentUrl(item.table, item.id)), { method: "DELETE", cache: "no-store" });
           if (response.status !== 404) await parseResponse(response);
         } catch (error) {
           remainingDeletes.push(...deletes.slice(index));
@@ -237,7 +298,7 @@
     if (pendingLists.has(table)) return pendingLists.get(table);
     const request = (async () => {
       try {
-        const result = await parseResponse(await fetch(withKey(collectionUrl(table)), { cache: "no-store" }));
+        const result = await parseResponse(await firebaseFetch(withKey(collectionUrl(table)), { cache: "no-store" }));
         const rows = (result.documents || [])
           .map(rowFromDocument)
           .filter(Boolean)
@@ -262,7 +323,7 @@
   async function get(table, id) {
     const cached = cachedRows(table, true);
     if (firebaseQuotaLimited() && cached) return cached.filter(row => String(row.id) === String(id));
-    const response = await fetch(withKey(documentUrl(table, id)), { cache: "no-store" });
+    const response = await firebaseFetch(withKey(documentUrl(table, id)), { cache: "no-store" });
     if (response.status === 404) return [];
     return [rowFromDocument(await parseResponse(response))].filter(Boolean);
   }
@@ -294,7 +355,7 @@
       queuePendingDelete(table, id);
       throw new Error("429 Firebase está temporalmente en pausa. La eliminación sigue pendiente de sincronización.");
     }
-    const response = await fetch(withKey(documentUrl(table, id)), { method: "DELETE", cache: "no-store" });
+    const response = await firebaseFetch(withKey(documentUrl(table, id)), { method: "DELETE", cache: "no-store" });
     if (response.status === 404) return null;
     try {
       return await parseResponse(response);
